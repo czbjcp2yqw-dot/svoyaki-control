@@ -1,5 +1,5 @@
-const VERSION = 'svoyaki-shell-v22';
-const FILES = ['./','./styles.css?v=22','./app.mjs?v=22','./schedule.mjs?v=20','./calendar-pdf.mjs?v=20','./calendar-font.mjs','./manifest.webmanifest','./icon.png','./icon-512.png']
+const VERSION = 'svoyaki-shell-v23';
+const FILES = ['./','./styles.css?v=23','./app.mjs?v=23','./schedule.mjs?v=20','./calendar-pdf.mjs?v=20','./calendar-font.mjs','./manifest.webmanifest','./icon.png','./icon-512.png']
   .map(path=>new URL(path,self.registration.scope).href);
 self.addEventListener('install', event => event.waitUntil(caches.open(VERSION).then(cache=>cache.addAll(FILES)).then(()=>self.skipWaiting())));
 self.addEventListener('activate', event => event.waitUntil((async()=>{
@@ -13,7 +13,7 @@ self.addEventListener('activate', event => event.waitUntil((async()=>{
     await Promise.all(windows.filter(client=>client.url.startsWith(self.registration.scope)).map(async client=>{
       const url=new URL(client.url);
       url.hash='';
-      url.searchParams.set('appVersion','22');
+      url.searchParams.set('appVersion','23');
       try {await client.navigate(url.href);} catch {}
     }));
   }

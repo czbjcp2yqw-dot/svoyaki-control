@@ -194,26 +194,22 @@ async function saveSession(result) {
 function login() {
   nav.hidden=true;
   syncBadge.textContent='';
-  const changing=Boolean(teamSession && sessionMember?.mustChange);
-  main.innerHTML=`<section class="panel narrow">${title('РАБОЧЕЕ ПРОСТРАНСТВО','СВОяки',changing?'Установите собственный пароль от 12 символов.':'Войдите под своей учётной записью.')}
-    <form class="fields" id="account-login">${changing?'': '<label>Логин<input name="login" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>'}
-    ${passwordInputs(changing)}<button class="primary">${changing?'Сохранить пароль':'Войти'}</button>
-    ${changing?'<button type="button" data-action="logout">Выйти</button>':''}</form></section>`;
+  main.innerHTML=`<section class="panel narrow">${title('РАБОЧЕЕ ПРОСТРАНСТВО','СВОяки','Войдите под своей учётной записью.')}
+    <form class="fields" id="account-login"><label>Логин<input name="login" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+    ${passwordInputs(false)}<button class="primary">Войти</button></form></section>`;
   const form=document.querySelector('#account-login');
   form.addEventListener('submit',async event=>{
     event.preventDefault();
     const input=form.elements;
-    if (changing && input.newPassword.value!==input.confirmPassword.value) return notify('Новые пароли не совпадают.');
     const submit=form.querySelector('button');
     submit.disabled=true;
     try {
-      const result=changing ? await api('password',{currentPassword:input.password.value,password:input.newPassword.value}) :
-        await api('login',{login:input.login.value,password:input.password.value});
+      const result=await api('login',{login:input.login.value,password:input.password.value});
       await disk('readwrite',store=>store.clear());
       await saveSession(result);
       form.reset();
       state.data=null;
-      if (!sessionMember.mustChange) await synchronize();
+      await synchronize();
       render();
     } catch (error) {notify(error.message);}
     finally {submit.disabled=false;}
@@ -387,7 +383,7 @@ function settings() {
   const member=state.data.member;
   return title('ДОСТУП И IPHONE','Команда',`${member.name} · ${roleLabel(member.role)} · ${member.canEdit?'Редактирование разрешено':'Только просмотр'}`)+
     `<div class="panel"><h3>Ваш аккаунт</h3><p>Логин · ${sanitize(member.login)}</p>
-      <button data-action="change-password">Сменить пароль</button> <button data-action="logout">Выйти</button></div>
+      ${member.role==='owner'?'<button data-action="change-password">Сменить пароль</button>':''} <button data-action="logout">Выйти</button></div>
     ${member.role==='owner'?`<h2>Участники</h2><button data-action="team">Обновить список</button><div class="stack">${state.team.map(account=>`<div class="panel fields">
       <strong>${sanitize(account.name)}</strong><small>${sanitize(account.login)} · ${roleLabel(account.role)}</small>
       <label class="password-visibility"><input type="checkbox" data-account-edit="${account.id}" data-revision="${account.revision}" ${account.canEdit?'checked':''} ${account.disabled?'disabled':''}> Разрешить редактирование</label>
@@ -620,9 +616,9 @@ document.addEventListener('click',async event=>{
       const account=state.team.find(item=>item.id===(d.accountName || d.accountReset));
       if (!account || state.data.member.role!=='owner') return;
       if (d.accountName) return modal('Имя участника',input('Имя','name',account.name),form=>updateAccount(account,'name',form.get('name')),false);
-      if (!confirm('Выдать новый временный пароль и завершить все сессии участника?')) return;
+      if (!confirm('Назначить новый пароль и завершить все сессии участника?')) return;
       const result=await updateAccount(account,'reset');
-      dialog.innerHTML=`<div class="fields"><h2>Временный пароль</h2><p>${sanitize(account.login)}</p><code>${sanitize(result.password)}</code><p>Передайте пароль участнику. При входе он установит собственный.</p><button data-action="close">Закрыть</button></div>`;
+      dialog.innerHTML=`<div class="fields"><h2>Пароль участника</h2><p>${sanitize(account.login)}</p><code>${sanitize(result.password)}</code><p>Передайте пароль участнику. Он сможет сразу войти с ним в приложение.</p><button data-action="close">Закрыть</button></div>`;
       dialog.showModal();
       return;
     }
