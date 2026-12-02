@@ -15,9 +15,9 @@ let preparedPdf;
 let pdfBusy=false;
 const onPages = location.origin === 'https://czbjcp2yqw-dot.github.io';
 const apiRoot = onPages ? 'https://svoyaki-postproduction.v7gfckmnr2.chatgpt.site/api/' : '/api/';
-const keyFromHash = hash => hash.match(/^#team=([a-f0-9]{64})$/)?.[1] || '';
-let accessKey = onPages ? keyFromHash(location.hash) : '';
+if (location.hash) history.replaceState(null,'',location.pathname+location.search);
 let teamSession = '';
+let sessionMember = null;
 const day = () => today();
 function notify(message) {
   toast.textContent = message;
@@ -25,7 +25,7 @@ function notify(message) {
   notification = setTimeout(() => {toast.textContent = '';}, 4500);
 }
 const database = new Promise((resolve,reject) => {
-  const req = indexedDB.open('svoyaki-new-v1',1);
+  const req = indexedDB.open('svoyaki-accounts-v2',1);
   req.onupgradeneeded = () => req.result.createObjectStore('kv');
   req.onsuccess = () => resolve(req.result);
   req.onerror = () => reject(req.error);
@@ -63,7 +63,7 @@ const assignedEditor = (episode,shoot) => releaseEditor(episode,shoot,savedOrQue
 const editorName = key => defaultEditors[key] || savedOrQueued(key) || 'Не назначен';
 const editorLabel = (episode,shoot) => editorName(assignedEditor(episode,shoot));
 const editorField = (episode,shoot) => shoot ? `shoot/${shoot.id}/editor` : `release/${episode.number}/editor`;
-const manager = () => state.data.member.role !== 'member';
+const manager = () => Boolean(state.data?.member.canEdit);
 const pill = value => `<span class="pill">${sanitize(value)}</span>`;
 const title = (overline,heading,desc) => `<div class="eyebrow">${sanitize(overline)}</div><h1>${sanitize(heading)}</h1><p class="muted tagline">${sanitize(desc)}</p>`;
 const validLink = value => {try {return new URL(value).protocol === 'https:';}catch{return false;}};
@@ -76,7 +76,7 @@ async function api(path,body) {
   const response = await fetch(apiRoot+path,{
     method:body === undefined ? 'GET' : 'POST', cache:'no-store',
     headers, credentials:onPages?'omit':'same-origin', redirect:'error',
-    body:body === undefined ? undefined : JSON.stringify(body), signal:AbortSignal.timeout(9000),
+    body:body === undefined ? undefined : JSON.stringify(body), signal:AbortSignal.timeout(20000),
   });
   if (!response.headers.get('Content-Type')?.includes('application/json')) {
     const status = response.ok ? 401 : response.status;
@@ -97,12 +97,17 @@ function syncLabel() {
     state.data ? state.online ? 'Синхронизировано' : 'Офлайн' : '';
 }
 async function synchronize() {
-  if (state.busy || !navigator.onLine || (onPages && !teamSession)) {syncLabel();return;}
+  if (state.busy || !navigator.onLine || !teamSession) {syncLabel();return;}
   state.busy = true;
   const viewState = () => JSON.stringify([state.data?.member,state.data?.fields,state.pending]);
   const before = viewState();
   try {
     const remote = await api('state');
+    const permissionChanged=state.data && (state.data.member.accessVersion!==remote.member.accessVersion || state.data.member.canEdit!==remote.member.canEdit);
+    if (permissionChanged) {
+      if (dialog.open) dialog.close();
+      notify(remote.member.canEdit ? 'Редактирование разрешено администратором.' : 'Администратор отключил редактирование.');
+    }
     if (state.data && remote.member.id !== state.data.member.id) {
       clearCalendarPdf();
       await disk('readwrite',store=>store.delete(IDBKeyRange.bound('op:','op;')));
@@ -112,6 +117,11 @@ async function synchronize() {
     state.online = true;
     const waiting = (await changeList()).filter(op => op.member === remote.member.id).sort((a,b)=>a.order-b.order);
     for (const op of waiting) {
+      if (!remote.member.canEdit || op.accessVersion!==remote.member.accessVersion) {
+        op.error='Право редактирования изменилось. Эта правка не отправлена.';
+        await put('op:'+op.id,op);
+        continue;
+      }
       if (op.error || waiting.some(earlier => earlier.field === op.field && earlier.order < op.order && earlier.error)) continue;
       try {
         const saved = await api('change',op);
@@ -125,20 +135,19 @@ async function synchronize() {
       }
     }
     state.pending = (await changeList()).filter(op => op.member === remote.member.id).sort((a,b)=>a.order-b.order);
-    await put('snapshot',state.data);
+    await put('snapshot:'+remote.member.id,state.data);
+    if (state.page==='settings' && remote.member.role==='owner') state.team=await api('team');
+    if (permissionChanged) render();
     state.last = new Date().toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
   } catch (error) {
     state.online = false;
-    if (error.status === 401) {
-      clearCalendarPdf();
-      if (onPages && teamSession) {
-        teamSession = '';
-        await remove('team-session');
-        viewNeedsRefresh = true;
-      }
-      state.data = null;
-      state.pending = [];
-      await remove('snapshot');
+    if (error.status===401) await clearSession();
+    if (error.status===428) {
+      state.data=null;
+      const result=await api('me');
+      sessionMember=result.member;
+      if (dialog.open) dialog.close();
+      render();
     }
   } finally {
     state.busy = false;
@@ -148,55 +157,67 @@ async function synchronize() {
   }
 }
 async function change(entries) {
+  if (!manager()) throw Error('Администратор отключил редактирование.');
   for (const [field,value] of entries) {
     const previousValue=savedOrQueued(field);
     if (value===previousValue || (value==='' && previousValue==null && !field.endsWith('/editor'))) continue;
     const previous = state.pending.findLast(item => item.field === field);
     const op = {id:crypto.randomUUID(),field,value,version:previous ? previous.version+1 : state.data.fields[field]?.version || 0,
-      order:Math.max(Date.now(),(state.pending.at(-1)?.order || 0)+1),member:state.data.member.id};
+      order:Math.max(Date.now(),(state.pending.at(-1)?.order || 0)+1),member:state.data.member.id,accessVersion:state.data.member.accessVersion};
     await put('op:'+op.id,op);
     state.pending.push(op);
   }
   render();
   synchronize();
 }
+async function clearSession() {
+  clearCalendarPdf();
+  teamSession='';
+  sessionMember=null;
+  state.data=null;
+  state.pending=[];
+  state.team=[];
+  state.page='home';
+  if (dialog.open) dialog.close();
+  await disk('readwrite',store=>store.clear());
+}
+function passwordInputs(changing) {
+  return `<label>${changing?'Текущий пароль':'Пароль'}<input type="password" name="password" autocomplete="${changing?'current-password':'current-password'}" maxlength="200" required></label>
+    ${changing?'<label>Новый пароль<input type="password" name="newPassword" autocomplete="new-password" minlength="12" maxlength="200" required></label><label>Повторите новый пароль<input type="password" name="confirmPassword" autocomplete="new-password" minlength="12" maxlength="200" required></label>':''}
+    <label class="password-visibility"><input type="checkbox" data-show-password> Показать пароль</label>`;
+}
+async function saveSession(result) {
+  teamSession=result.token;
+  sessionMember=result.member;
+  await put('account-session',{token:teamSession,id:sessionMember.id,authVersion:sessionMember.authVersion});
+}
 function login() {
-  nav.hidden = true;
-  if (onPages) {
-    main.innerHTML = `<section class="panel narrow">${title('РАБОЧЕЕ ПРОСТРАНСТВО','СВОяки','Введите своё имя, чтобы команда видела автора изменений.')}
-      <form class="fields" id="team-login"><label>Имя<input name="memberName" autocomplete="name" maxlength="70" required></label>
-      ${accessKey?'':'<label>Ссылка команды<input name="teamLink" type="url" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>'}
-      <button type="submit" class="primary">Войти</button></form></section>`;
-    const form = document.querySelector('#team-login');
-    form.addEventListener('submit',async event=>{
-      event.preventDefault();
-      const input = form.elements;
-      let key = accessKey;
-      if (!key) {
-        try {
-          const link = new URL(input.teamLink.value);
-          if (link.origin===location.origin && link.pathname===new URL('./',location.href).pathname) key = keyFromHash(link.hash);
-        } catch {}
-      }
-      if (!key) return notify('Вставьте рабочую ссылку, полученную от команды.');
-      const button = form.querySelector('button');
-      button.disabled = true;
-      try {
-        const result = await api('team-access',{key,name:input.memberName.value});
-        await put('team-session',result.token);
-        teamSession = result.token;
-        history.replaceState(null,'',location.pathname+location.search);
-        input.memberName.blur();
-        input.teamLink?.blur();
-        await synchronize();
-        if (!state.data) notify('Не удалось загрузить выпуски. Попробуйте снова.');
-      } catch (error) {notify(error.message);}
-      finally {button.disabled = false;}
-    });
-    return;
-  }
-  main.innerHTML = `<section class="panel narrow">${title('РАБОЧЕЕ ПРОСТРАНСТВО','СВОяки','Войдите в разрешённый аккаунт ChatGPT.')}
-    <a href="/signin-with-chatgpt?return_to=%2F" target="_top">Войти через ChatGPT</a></section>`;
+  nav.hidden=true;
+  syncBadge.textContent='';
+  const changing=Boolean(teamSession && sessionMember?.mustChange);
+  main.innerHTML=`<section class="panel narrow">${title('РАБОЧЕЕ ПРОСТРАНСТВО','СВОяки',changing?'Установите собственный пароль от 12 символов.':'Войдите под своей учётной записью.')}
+    <form class="fields" id="account-login">${changing?'': '<label>Логин<input name="login" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>'}
+    ${passwordInputs(changing)}<button class="primary">${changing?'Сохранить пароль':'Войти'}</button>
+    ${changing?'<button type="button" data-action="logout">Выйти</button>':''}</form></section>`;
+  const form=document.querySelector('#account-login');
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();
+    const input=form.elements;
+    if (changing && input.newPassword.value!==input.confirmPassword.value) return notify('Новые пароли не совпадают.');
+    const submit=form.querySelector('button');
+    submit.disabled=true;
+    try {
+      const result=changing ? await api('password',{currentPassword:input.password.value,password:input.newPassword.value}) :
+        await api('login',{login:input.login.value,password:input.password.value});
+      await disk('readwrite',store=>store.clear());
+      await saveSession(result);
+      form.reset();
+      state.data=null;
+      if (!sessionMember.mustChange) await synchronize();
+      render();
+    } catch (error) {notify(error.message);}
+    finally {submit.disabled=false;}
+  });
 }
 function card(shoot,episode) {
   const number = shoot?.number || episode?.number;
@@ -345,11 +366,11 @@ function detail() {
     shoot ? `${shoot.shot?'Факт':'План'} съёмки ${fmt(shoot.date)}` : 'Дата съёмки не задана')}</div>
     ${episode && manager()?'<div class="actions"><button data-action="renumber">Изменить номер выпуска</button></div>':''}
     <div class="panel editor-panel"><div class="split"><div><small>Монтажёр выпуска</small><div><strong>${sanitize(editorLabel(episode,shoot))}</strong></div></div>${manager()?'<button data-action="editor">Изменить монтажёра</button>':''}</div></div>
-    ${shoot ? `<div class="panel"><div class="split"><div><h3>Материалы и входящие</h3><p class="muted">Монтажный план ${fmt(shoot.plan)} · расшифровка ${fmt(shoot.transcript)}</p>${external(shoot.link,'Открыть папку материалов') || '<small>Ссылка на папку пока не добавлена</small>'}</div><button data-action="shoot">Изменить</button></div></div>` : ''}
+    ${shoot ? `<div class="panel"><div class="split"><div><h3>Материалы и входящие</h3><p class="muted">Монтажный план ${fmt(shoot.plan)} · расшифровка ${fmt(shoot.transcript)}</p>${external(shoot.link,'Открыть папку материалов') || '<small>Ссылка на папку пока не добавлена</small>'}</div>${manager()?'<button data-action="shoot">Изменить</button>':''}</div></div>` : ''}
     ${!shoot && episode ? `<div class="actions">${newButton(episode.number)}</div>` : ''}
     ${!episode ? `<div class="notice">Календарь появится после подтверждения номера выпуска.</div>${manager()?'<button class="primary" data-action="bind">Связать с КПП</button>':''}` :
     `<h2>Этапы производства</h2><div class="stack">${calc.items.map(item=>{
-      const locked = !shoot;
+      const locked = !shoot || !manager();
       const done = item.status==='done';
       return `<div class="stage ${done?'done':''}">
         ${locked?'':`<button class="check" aria-label="${done?'Снять отметку':'Отметить готовым'}" data-check="${item.key}">${done?'✓':'□'}</button>`}
@@ -361,13 +382,33 @@ function detail() {
         </button></div>`;
     }).join('')}</div>`}`;
 }
+const roleLabel=role=>({owner:'Администратор',editor:'Монтажёр',manager:'Менеджер'})[role] || 'Участник';
 function settings() {
-  const role = state.data.member.role;
-  return title('ДОСТУП И IPHONE','Команда',`Вы вошли как ${state.data.member.name}.`)+
-    `<div class="panel"><h3>Установить на iPhone</h3><p>Откройте приложение в Safari. Нажмите «Поделиться», выберите «На экран “Домой”», включите «Открывать как веб-приложение» и нажмите «Добавить».</p><p class="muted">После входа данные доступны офлайн. Синхронизация возобновляется при открытии приложения или возвращении связи.</p><button data-action="sync">Синхронизировать</button> <button data-action="logout">Выйти</button></div>
-    ${role==='owner'?`<h2>Участники</h2><div class="panel fields">
-    <button data-action="team">Обновить список участников</button>${state.team.map(member=>`<div class="split"><span>${sanitize(member.name)} · ${member.role==='manager'?'менеджер':'участник'}</span>${member.revoked?'Доступ отозван':`<button data-revoke="${member.id}">Отозвать</button>`}</div>`).join('')}</div>`:''}
-    ${state.pending.some(op=>op.error)?`<h2>Изменения для сверки</h2>${state.pending.filter(op=>op.error).map(op=>`<div class="notice"><b>${sanitize(fieldLabel(op.field))}</b><p>${sanitize(op.error)} Моя версия — ${sanitize(op.value)}. На сервере — ${sanitize(op.server?.value || 'пусто')}.</p><button data-discard="${op.id}">Принять серверную</button> ${op.server?.version===undefined || /\/(number|create)$/.test(op.field)?'':`<button data-keep="${op.id}">Оставить мою</button>`}</div>`).join('')}`:''}`;
+  const member=state.data.member;
+  return title('ДОСТУП И IPHONE','Команда',`${member.name} · ${roleLabel(member.role)} · ${member.canEdit?'Редактирование разрешено':'Только просмотр'}`)+
+    `<div class="panel"><h3>Ваш аккаунт</h3><p>Логин · ${sanitize(member.login)}</p>
+      <button data-action="change-password">Сменить пароль</button> <button data-action="logout">Выйти</button></div>
+    ${member.role==='owner'?`<h2>Участники</h2><button data-action="team">Обновить список</button><div class="stack">${state.team.map(account=>`<div class="panel fields">
+      <strong>${sanitize(account.name)}</strong><small>${sanitize(account.login)} · ${roleLabel(account.role)}</small>
+      <label class="password-visibility"><input type="checkbox" data-account-edit="${account.id}" data-revision="${account.revision}" ${account.canEdit?'checked':''} ${account.disabled?'disabled':''}> Разрешить редактирование</label>
+      <label class="password-visibility"><input type="checkbox" data-account-block="${account.id}" data-revision="${account.revision}" ${account.disabled?'checked':''}> Аккаунт заблокирован</label>
+      <div class="row"><button data-account-name="${account.id}">Изменить имя</button><button data-account-reset="${account.id}">Сбросить пароль</button></div>
+    </div>`).join('')}</div>`:''}
+    <div class="panel"><h3>Установить на iPhone</h3><p>Откройте приложение в Safari. Нажмите «Поделиться» и выберите «На экран Домой».</p><p class="muted">Изменения синхронизируются при подключении к интернету.</p><button data-action="sync">Синхронизировать</button></div>
+    ${state.pending.some(op=>op.error)?`<h2>Изменения для сверки</h2>${state.pending.filter(op=>op.error).map(op=>`<div class="notice"><b>${sanitize(fieldLabel(op.field))}</b><p>${sanitize(op.error)}</p><button data-discard="${op.id}">Удалить из очереди</button> ${manager() && op.server?.version!==undefined && op.accessVersion===member.accessVersion && !/\/(number|create)$/.test(op.field)?`<button data-keep="${op.id}">Повторить мою правку</button>`:''}</div>`).join('')}`:''}`;
+}
+async function updateAccount(account,action,value) {
+  try {return await api('account',{id:account.id,revision:account.revision,requestId:crypto.randomUUID(),action,value});}
+  finally {await loadTeam();}
+}
+function ownPassword() {
+  modal('Сменить пароль',passwordInputs(true),async form=>{
+    if (form.get('newPassword')!==form.get('confirmPassword')) throw Error('Новые пароли не совпадают.');
+    const result=await api('password',{currentPassword:form.get('password'),password:form.get('newPassword')});
+    await saveSession(result);
+    await synchronize();
+    notify('Пароль изменён. Другие сессии завершены.');
+  },false);
 }
 function fieldLabel(field) {
   if (field==='release-order') return 'Нумерация выпусков';
@@ -392,7 +433,8 @@ function render() {
   }
   main.innerHTML = ({home:overview,episodes:list,calendar,graph,detail,settings}[state.page] || overview)();
 }
-function modal(heading,html,save) {
+function modal(heading,html,save,requiresEdit=true) {
+  const accessVersion=state.data?.member.accessVersion;
   dialog.innerHTML = `<form class="fields"><div class="split"><h2>${sanitize(heading)}</h2><button type="button" data-action="close" aria-label="Закрыть">×</button></div>${html}<button class="primary">Сохранить</button></form>`;
   const form = dialog.querySelector('form');
   const editorPicker=form.elements.editor;
@@ -405,7 +447,10 @@ function modal(heading,html,save) {
   });
   form.onsubmit = async event => {
     event.preventDefault();
-    try {await save(new FormData(event.target));dialog.close();}
+    try {
+      if (requiresEdit && (!manager() || state.data.member.accessVersion!==accessVersion)) throw Error('Право редактирования изменилось. Откройте форму заново.');
+      await save(new FormData(event.target));dialog.close();
+    }
     catch (error) {notify(error.message);}
   };
   if (!dialog.open) dialog.showModal();
@@ -438,6 +483,7 @@ function openEditor() {
   });
 }
 function openStage(key) {
+  if (!manager()) return;
   const {shoot,episode} = selection();
   const item = compute(episode,shoot).items.find(x=>x.key===key);
   const prefix = `stage/${episode.number}/${key}/`;
@@ -453,6 +499,7 @@ function openStage(key) {
   });
 }
 function openShoot() {
+  if (!manager()) return;
   const {shoot,episode} = selection();
   const editor=assignedEditor(episode,shoot);
   modal('Материалы и даты',`${manager()?input('Имя гостя или название','guest',shoot.guest)+input('Дата съёмки','date',shoot.date,'date')+shotSelect(shoot.shot)+input('Монтажный план получен','plan',shoot.plan,'date')+input('Расшифровка передана','transcript',shoot.transcript,'date'):''}
@@ -551,7 +598,7 @@ function addRelease(prefill) {
   number.onchange=resetFields;
   showNumbers(first.number);
 }
-function go(page) {state.page=page;render();workspaceScroll.scrollTop=0;}
+function go(page) {state.page=page;render();workspaceScroll.scrollTop=0;if(page==='settings' && state.data.member.role==='owner') loadTeam();}
 document.addEventListener('click',async event=>{
   const button = event.target.closest('button');
   if (!button) return;
@@ -569,7 +616,16 @@ document.addEventListener('click',async event=>{
     return change([[prefix+'status',reopen?'working':'done'],[prefix+'actual',reopen?'':item.actual || day()]]).catch(error=>notify(error.message));
   }
   try {
-    if (d.revoke && confirm('Завершить текущую сессию участника?')) {await api('revoke',{id:d.revoke});return loadTeam();}
+    if (d.accountName || d.accountReset) {
+      const account=state.team.find(item=>item.id===(d.accountName || d.accountReset));
+      if (!account || state.data.member.role!=='owner') return;
+      if (d.accountName) return modal('Имя участника',input('Имя','name',account.name),form=>updateAccount(account,'name',form.get('name')),false);
+      if (!confirm('Выдать новый временный пароль и завершить все сессии участника?')) return;
+      const result=await updateAccount(account,'reset');
+      dialog.innerHTML=`<div class="fields"><h2>Временный пароль</h2><p>${sanitize(account.login)}</p><code>${sanitize(result.password)}</code><p>Передайте пароль участнику. При входе он установит собственный.</p><button data-action="close">Закрыть</button></div>`;
+      dialog.showModal();
+      return;
+    }
     if (d.discard || d.keep) {
       const op = state.pending.find(x=>x.id===(d.discard || d.keep));
       for (const entry of state.pending.filter(x=>x.field===op.field)) await remove('op:'+entry.id);
@@ -596,26 +652,13 @@ document.addEventListener('click',async event=>{
         break;
       case 'sync': await synchronize(); notify(state.last ? 'Последняя синхронизация '+state.last : 'Синхронизация ожидает связи'); break;
       case 'team': await loadTeam(); break;
+      case 'change-password': ownPassword(); break;
       case 'logout':
-        if (state.pending.length) throw Error('Сначала синхронизируйте сохранённые изменения.');
         if (state.busy) throw Error('Дождитесь завершения синхронизации.');
-        state.busy=true;
-        try {
-          if (onPages) {
-            try {await api('team-exit',{});}
-            catch (error) {if (error.status!==401) throw error;}
-            teamSession = '';
-          }
-          clearCalendarPdf();
-          await disk('readwrite',store=>store.clear());
-          if (onPages) {
-            state.data = null;
-            state.page = 'home';
-            state.online = false;
-            syncLabel();
-            render();
-          } else location.assign('/signout-with-chatgpt?return_to=%2F');
-        } finally {state.busy=false;}
+        if (state.pending.length && !confirm('Выйти и удалить несинхронизированные правки с этого устройства?')) return;
+        try {await api('logout',{});} catch (error) {if(error.status!==401) throw error;}
+        await clearSession();
+        render();
         break;
     }
   } catch (error) {notify(error.message);}
@@ -633,11 +676,32 @@ window.addEventListener('pageshow',synchronize);
 window.addEventListener('focus',synchronize);
 document.addEventListener('visibilitychange',()=>{if (!document.hidden) synchronize();});
 setInterval(()=>{if (!document.hidden) synchronize();},5000);
+document.addEventListener('change',async event=>{
+  const target=event.target;
+  if (target.matches('[data-show-password]')) {
+    for (const input of target.closest('form').querySelectorAll('input[name*=assword]')) input.type=target.checked?'text':'password';
+  }
+  if (target.dataset.accountEdit || target.dataset.accountBlock) {
+    const account=state.team.find(item=>item.id===(target.dataset.accountEdit || target.dataset.accountBlock));
+    if (!account) return;
+    target.disabled=true;
+    try {await updateAccount(account,target.dataset.accountEdit?'edit':'block',target.checked);}
+    catch (error) {notify(error.message);}
+  }
+});
 try {
-  if (onPages) teamSession = await get('team-session') || '';
-  if (!onPages || teamSession) state.data = await get('snapshot');
-  if (state.data) state.pending = (await changeList()).filter(op=>op.member===state.data.member.id).sort((a,b)=>a.order-b.order);
+  const saved=await get('account-session');
+  if (saved) {
+    teamSession=saved.token;
+    const snapshot=await get('snapshot:'+saved.id);
+    if (snapshot?.member.id===saved.id && snapshot.member.authVersion===saved.authVersion) state.data=snapshot;
+    if (navigator.onLine) {
+      try {sessionMember=(await api('me')).member;}
+      catch (error) {if(error.status===401) await clearSession();else throw error;}
+    }
+    if (state.data) state.pending=(await changeList()).filter(op=>op.member===state.data.member.id).sort((a,b)=>a.order-b.order);
+  }
   render();
   await synchronize();
   if ('serviceWorker' in navigator) await navigator.serviceWorker.register('./sw.js');
-} catch (error) {notify('Не удалось открыть локальные данные. '+error.message);render();}
+} catch (error) {notify('Не удалось открыть приложение. '+error.message);render();}
