@@ -689,6 +689,24 @@ document.addEventListener('change',async event=>{
     catch (error) {notify(error.message);}
   }
 });
+// Start shell updates before opening IndexedDB or waiting for the API.
+if ('serviceWorker' in navigator) {
+  const hadController=Boolean(navigator.serviceWorker.controller);
+  let shellChanged=false;
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{
+    if (!hadController || shellChanged) return;
+    shellChanged=true;
+    if (state.pending.length) notify('Обновление готово. Перезапустите приложение после синхронизации правок.');
+    else location.reload();
+  });
+  navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(registration=>{
+    const check=()=>{if(navigator.onLine) registration.update().catch(()=>{});};
+    check();
+    window.addEventListener('online',check);
+    document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible') check();});
+    setInterval(check,60000);
+  }).catch(()=>{});
+}
 try {
   const saved=await get('account-session');
   if (saved) {
@@ -703,5 +721,4 @@ try {
   }
   render();
   await synchronize();
-  if ('serviceWorker' in navigator) await navigator.serviceWorker.register('./sw.js');
 } catch (error) {notify('Не удалось открыть приложение. '+error.message);render();}
