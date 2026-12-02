@@ -194,7 +194,7 @@ async function saveSession(result) {
 function login() {
   nav.hidden=true;
   syncBadge.textContent='';
-  main.innerHTML=`<section class="panel narrow">${title('РАБОЧЕЕ ПРОСТРАНСТВО','СВОяки','Войдите под своей учётной записью.')}
+  main.innerHTML=`<section class="panel narrow">${title('РАБОЧЕЕ ПРОСТРАНСТВО','СВОЯКИ','Войдите под своей учётной записью.')}
     <form class="fields" id="account-login"><label>Логин<input name="login" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
     ${passwordInputs(false)}<button class="primary">Войти</button></form></section>`;
   const form=document.querySelector('#account-login');
@@ -235,7 +235,7 @@ function overview() {
   const upcoming = tasks.filter(task=>due(task)>=now && !task.waiting && task.status!=='waiting');
   const waiting = tasks.filter(task=>task.waiting || ['waiting','review'].includes(task.status));
   const taskCards = items => items.length ? items.map(task=>`<button class="card" data-card="${task.shoot.id}"><b>${sanitize(task.label)}</b><small>${sanitize(task.shoot.guest)} · ${fmt(due(task))}</small></button>`).join('') : '<p class="muted">Пока пусто</p>';
-  return title('ПРОИЗВОДСТВО · 2026/2027','СВОяки','Съёмки, монтаж, согласование и сдача выпусков.')+
+  return title('ПРОИЗВОДСТВО · 2026/2027','СВОЯКИ','Съёмки, монтаж, согласование и сдача выпусков.')+
     `<div class="grid"><div class="card stat"><small>Проведённые съёмки</small><strong>${shots.filter(s=>s.shot).length}</strong></div><div class="card stat"><small>Выпуски в КПП</small><strong>${state.data.episodes.length}</strong></div></div>
     <h2>Сегодня</h2><div class="grid">${taskCards(upcoming.filter(task=>due(task)===now))}</div>
     <h2>Просрочено</h2><div class="grid">${taskCards(overdue)}</div><h2>Ближайшие 7 дней</h2><div class="grid">${taskCards(upcoming.filter(task=>due(task)>now && (Date.parse(due(task))-Date.parse(now))/86400000<=7))}</div>
