@@ -388,7 +388,7 @@ function settings() {
       <strong>${sanitize(account.name)}</strong><small>${sanitize(account.login)} · ${roleLabel(account.role)}</small>
       <label class="password-visibility"><input type="checkbox" data-account-edit="${account.id}" data-revision="${account.revision}" ${account.canEdit?'checked':''} ${account.disabled?'disabled':''}> Разрешить редактирование</label>
       <label class="password-visibility"><input type="checkbox" data-account-block="${account.id}" data-revision="${account.revision}" ${account.disabled?'checked':''}> Аккаунт заблокирован</label>
-      <div class="row"><button data-account-name="${account.id}">Изменить имя</button><button data-account-reset="${account.id}">Сбросить пароль</button></div>
+      <div class="row"><button data-account-name="${account.id}">Изменить имя</button><button data-account-credentials="${account.id}">Логин и пароль</button><button data-account-reset="${account.id}">Сгенерировать пароль</button></div>
     </div>`).join('')}</div>`:''}
     <div class="panel"><h3>Установить на iPhone</h3><p>Откройте приложение в Safari. Нажмите «Поделиться» и выберите «На экран Домой».</p><p class="muted">Изменения синхронизируются при подключении к интернету.</p><button data-action="sync">Синхронизировать</button></div>
     ${state.pending.some(op=>op.error)?`<h2>Изменения для сверки</h2>${state.pending.filter(op=>op.error).map(op=>`<div class="notice"><b>${sanitize(fieldLabel(op.field))}</b><p>${sanitize(op.error)}</p><button data-discard="${op.id}">Удалить из очереди</button> ${manager() && op.server?.version!==undefined && op.accessVersion===member.accessVersion && !/\/(number|create)$/.test(op.field)?`<button data-keep="${op.id}">Повторить мою правку</button>`:''}</div>`).join('')}`:''}`;
@@ -612,10 +612,22 @@ document.addEventListener('click',async event=>{
     return change([[prefix+'status',reopen?'working':'done'],[prefix+'actual',reopen?'':item.actual || day()]]).catch(error=>notify(error.message));
   }
   try {
-    if (d.accountName || d.accountReset) {
-      const account=state.team.find(item=>item.id===(d.accountName || d.accountReset));
+    if (d.accountName || d.accountReset || d.accountCredentials) {
+      const account=state.team.find(item=>item.id===(d.accountName || d.accountReset || d.accountCredentials));
       if (!account || state.data.member.role!=='owner') return;
       if (d.accountName) return modal('Имя участника',input('Имя','name',account.name),form=>updateAccount(account,'name',form.get('name')),false);
+      if (d.accountCredentials) return modal('Логин и пароль участника',`
+        <p>${sanitize(account.name)}</p>
+        <label>Логин<input name="login" value="${sanitize(account.login)}" autocomplete="off" autocapitalize="none" spellcheck="false" pattern="[A-Za-z0-9]{3,30}" minlength="3" maxlength="30" required></label>
+        <small>От 3 до 30 латинских букв и цифр.</small>
+        <label>Новый пароль<input type="password" name="newPassword" autocomplete="new-password" minlength="12" maxlength="200"></label>
+        <label>Повторите пароль<input type="password" name="confirmPassword" autocomplete="new-password" maxlength="200"></label>
+        <label class="password-visibility"><input type="checkbox" data-show-password> Показать пароль</label>
+        <p class="muted">Оставьте пароль пустым, чтобы сохранить текущий. После смены данных участнику потребуется войти заново.</p>`,async form=>{
+          if (form.get('newPassword')!==form.get('confirmPassword')) throw Error('Пароли не совпадают.');
+          await updateAccount(account,'credentials',{login:form.get('login'),password:form.get('newPassword')});
+          notify('Данные входа сохранены. Передайте их участнику.');
+        },false);
       if (!confirm('Назначить новый пароль и завершить все сессии участника?')) return;
       const result=await updateAccount(account,'reset');
       dialog.innerHTML=`<div class="fields"><h2>Пароль участника</h2><p>${sanitize(account.login)}</p><code>${sanitize(result.password)}</code><p>Передайте пароль участнику. Он сможет сразу войти с ним в приложение.</p><button data-action="close">Закрыть</button></div>`;
