@@ -388,7 +388,7 @@ function settings() {
       <strong>${sanitize(account.name)}</strong><small>${sanitize(account.login)} · ${roleLabel(account.role)}</small>
       <label class="password-visibility"><input type="checkbox" data-account-edit="${account.id}" data-revision="${account.revision}" ${account.canEdit?'checked':''} ${account.disabled?'disabled':''}> Разрешить редактирование</label>
       <label class="password-visibility"><input type="checkbox" data-account-block="${account.id}" data-revision="${account.revision}" ${account.disabled?'checked':''}> Аккаунт заблокирован</label>
-      <div class="row"><button data-account-name="${account.id}">Изменить имя</button><button data-account-credentials="${account.id}">Логин и пароль</button><button data-account-reset="${account.id}">Сгенерировать пароль</button></div>
+      <div class="row"><button data-account-name="${account.id}">Изменить имя</button><button data-account-copy="${account.id}">Скопировать логин</button><button data-account-credentials="${account.id}">Логин и пароль</button><button data-account-reset="${account.id}">Сгенерировать пароль</button></div>
     </div>`).join('')}</div>`:''}
     <div class="panel"><h3>Установить на iPhone</h3><p>Откройте приложение в Safari. Нажмите «Поделиться» и выберите «На экран Домой».</p><p class="muted">Изменения синхронизируются при подключении к интернету.</p><button data-action="sync">Синхронизировать</button></div>
     ${state.pending.some(op=>op.error)?`<h2>Изменения для сверки</h2>${state.pending.filter(op=>op.error).map(op=>`<div class="notice"><b>${sanitize(fieldLabel(op.field))}</b><p>${sanitize(op.error)}</p><button data-discard="${op.id}">Удалить из очереди</button> ${manager() && op.server?.version!==undefined && op.accessVersion===member.accessVersion && !/\/(number|create)$/.test(op.field)?`<button data-keep="${op.id}">Повторить мою правку</button>`:''}</div>`).join('')}`:''}`;
@@ -396,6 +396,37 @@ function settings() {
 async function updateAccount(account,action,value) {
   try {return await api('account',{id:account.id,revision:account.revision,requestId:crypto.randomUUID(),action,value});}
   finally {await loadTeam();}
+}
+function showCopyDetails(login, password='') {
+  if (state.data?.member.role!=='owner') return;
+  const title= password ? 'Данные для входа' : 'Логин участника';
+  const label= password ? 'Скопировать логин и пароль' : 'Скопировать логин';
+  dialog.innerHTML=`<section class="fields" data-copy-details>
+    <div class="split"><h2>${title}</h2><button type="button" data-action="close" aria-label="Закрыть">×</button></div>
+    <textarea readonly aria-label="${title}" rows="${password ? 3 : 1}"></textarea>
+    <button type="button" class="primary" data-copy-details-button>${label}</button>
+    <span class="muted" role="status"></span>
+  </section>`;
+  const field=dialog.querySelector('textarea');
+  field.value=password ? `Логин: ${login}\nПароль: ${password}` : login;
+  if (!dialog.open) dialog.showModal();
+}
+dialog.addEventListener('close',()=>{
+  if (!dialog.open && dialog.querySelector('[data-copy-details]')) dialog.replaceChildren();
+});
+async function copyDetails() {
+  const panel=dialog.querySelector('[data-copy-details]');
+  if (!panel || state.data?.member.role!=='owner') return;
+  const field=panel.querySelector('textarea');
+  const status=panel.querySelector('[role="status"]');
+  try {
+    await navigator.clipboard.writeText(field.value);
+    status.textContent='Скопировано';
+  } catch {
+    field.focus();
+    field.select();
+    status.textContent='Нажмите «Копировать» в меню выделения текста.';
+  }
 }
 function ownPassword() {
   modal('Сменить пароль',passwordInputs(true),async form=>{
@@ -445,7 +476,8 @@ function modal(heading,html,save,requiresEdit=true) {
     event.preventDefault();
     try {
       if (requiresEdit && (!manager() || state.data.member.accessVersion!==accessVersion)) throw Error('Право редактирования изменилось. Откройте форму заново.');
-      await save(new FormData(event.target));dialog.close();
+      await save(new FormData(event.target));
+      if (form.isConnected) dialog.close();
     }
     catch (error) {notify(error.message);}
   };
@@ -612,9 +644,19 @@ document.addEventListener('click',async event=>{
     return change([[prefix+'status',reopen?'working':'done'],[prefix+'actual',reopen?'':item.actual || day()]]).catch(error=>notify(error.message));
   }
   try {
-    if (d.accountName || d.accountReset || d.accountCredentials) {
-      const account=state.team.find(item=>item.id===(d.accountName || d.accountReset || d.accountCredentials));
-      if (!account || state.data.member.role!=='owner') return;
+    if (d.copyDetailsButton!==undefined) return await copyDetails();
+    if (d.accountName || d.accountReset || d.accountCredentials || d.accountCopy) {
+      const account=state.team.find(item=>item.id===(d.accountName || d.accountReset || d.accountCredentials || d.accountCopy));
+      if (!account || state.data?.member.role!=='owner') return;
+      if (d.accountCopy) {
+        try {
+          await navigator.clipboard.writeText(account.login);
+          notify('Логин скопирован.');
+        } catch {
+          showCopyDetails(account.login);
+        }
+        return;
+      }
       if (d.accountName) return modal('Имя участника',input('Имя','name',account.name),form=>updateAccount(account,'name',form.get('name')),false);
       if (d.accountCredentials) return modal('Логин и пароль участника',`
         <p>${sanitize(account.name)}</p>
@@ -625,13 +667,15 @@ document.addEventListener('click',async event=>{
         <label class="password-visibility"><input type="checkbox" data-show-password> Показать пароль</label>
         <p class="muted">Оставьте пароль пустым, чтобы сохранить текущий. После смены данных участнику потребуется войти заново.</p>`,async form=>{
           if (form.get('newPassword')!==form.get('confirmPassword')) throw Error('Пароли не совпадают.');
-          await updateAccount(account,'credentials',{login:form.get('login'),password:form.get('newPassword')});
-          notify('Данные входа сохранены. Передайте их участнику.');
+          const login=form.get('login').trim().toLowerCase();
+          const password=form.get('newPassword');
+          await updateAccount(account,'credentials',{login,password});
+          if (password) showCopyDetails(login,password);
+          else notify('Логин сохранён.');
         },false);
       if (!confirm('Назначить новый пароль и завершить все сессии участника?')) return;
       const result=await updateAccount(account,'reset');
-      dialog.innerHTML=`<div class="fields"><h2>Пароль участника</h2><p>${sanitize(account.login)}</p><code>${sanitize(result.password)}</code><p>Передайте пароль участнику. Он сможет сразу войти с ним в приложение.</p><button data-action="close">Закрыть</button></div>`;
-      dialog.showModal();
+      showCopyDetails(account.login,result.password);
       return;
     }
     if (d.discard || d.keep) {
