@@ -95,15 +95,15 @@ function overview(canvas,season,releases) {
 function details(canvas,season,releases) {
   const {text,rect}=canvas;
   const title=releases.map(release=>localNumber(release.displayNumber ?? release.number)).join(' / ');
-  heading(canvas,`Сезон ${season} — выпуски ${title}`,'Детальный график · исходный КПП, прогноз и факт');
+  heading(canvas,`Сезон ${season} — выпуски ${title}`,'Детальный график · прогноз от даты съёмки, исходный КПП и факт');
   const columns=[36,82,337,478,619,715,810,925,1020,1154];
   let y=115;
   for (const release of releases) {
     rect(36,y,1118,25,palette.pale);
-    text(`№ ${localNumber(release.displayNumber ?? release.number)} · ${displayLabel(release)}`,44,y+17,13,palette.ink,600);
+    text(`№ ${localNumber(release.displayNumber ?? release.number)} · ${displayLabel(release)}`,44,y+17,13,palette.ink,570);
     const shoot=release.shoot;
-    const input=shoot ? `Монтажный план: ${fmtDate(shoot.plan)} · расшифровка: ${fmtDate(shoot.transcript)}` : 'Дата съёмки не задана';
-    text(input,685,y+17,9,palette.muted,450);
+    const input=shoot ? `${shoot.shot===false?'План':'Факт'} съёмки: ${fmtDate(shoot.date)} · Монтажный план: ${fmtDate(shoot.plan)} · расшифровка: ${fmtDate(shoot.transcript)}` : 'Дата съёмки не задана';
+    text(input,625,y+17,9,palette.muted,520);
     y+=41;
     ['Код','Этап','Исходный КПП','Актуальный прогноз','Сдвиг прогноза','Дата начала','Дата завершения','Сдвиг факта','Статус'].forEach((value,i)=>text(value,columns[i]+3,y,9,palette.muted,columns[i+1]-columns[i]-5));
     y+=6;

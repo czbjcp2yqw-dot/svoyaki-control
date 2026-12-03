@@ -54,7 +54,7 @@ const shoots = () => resolveShoots(state.data.episodes,state.data.shoots,savedOr
   .sort((a,b)=>releaseNumber(a.number,read)-releaseNumber(b.number,read));
 const planFor = number => state.data.episodes.find(episode => episode.number === number);
 const episodeNumber = number => (releaseNumber(number,read)-1)%10+1;
-const seasonLabel = season => season===1 ? 'Сезон 1 · 2026' : 'Сезон 2 · с февраля 2027';
+const seasonLabel = season => season===1 ? 'Сезон 1 · 2026' : 'Сезон 2';
 const seasonPicker = () => `<div class="season-picker" role="group" aria-label="Сезон">${[1,2].map(season=>
   `<button data-season="${season}" aria-pressed="${state.season===season}"><strong>${seasonLabel(season)}</strong><small>10 выпусков</small></button>`).join('')}</div>`;
 const newButton = number => manager() ? `<button class="primary add-release" aria-label="Добавить выпуск" data-action="add-release"${number ? ` data-number="${number}"` : ''}>+</button>` : '';
@@ -307,7 +307,7 @@ async function prepareCalendarPdf(season) {
   try {
     const [snapshot,{renderCalendarPdf},{calendarFont}]=await Promise.all([
       api('state'),
-      import('./calendar-pdf.mjs?v=20'),
+      import('./calendar-pdf.mjs?v=28'),
       import('./calendar-font.mjs'),
     ]);
     if (state.data?.member.id!==memberId || snapshot.member.id!==memberId) return;
@@ -348,7 +348,7 @@ function calendar() {
       ${dateLine('Прогноз',projected)}${dateLine('Завершено',item.actual)}</span>`;
   };
   const highlights=[['fish','Рыба'],['premaster','Предмастер'],['delivery','Сдача мастера']];
-  return title('КПП · 2026/2027','Календарный план','Сравнение сроков завершения по исходному КПП, прогнозу и факту. Плюс означает позже плана, минус — раньше.')+
+  return title('КПП · 2026/2027','Календарный план','Прогноз пересчитывается от даты съёмки выпуска. Плюс означает позже исходного КПП, минус — раньше.')+
     seasonPicker()+`<div class="calendar-download"><button data-action="calendar-pdf" data-season-download="${state.season}" class="download ${preparedPdf?'':'primary'}" ${pdfBusy?'disabled':''}>Подготовить PDF сезона ${state.season}</button><button data-action="calendar-pdf" class="download" ${pdfBusy?'disabled':''}>Подготовить оба сезона</button></div>
     ${pdfBusy?'<p role="status">Готовлю календарный план…</p>':calendarPdfActions()}
     <p class="muted">${state.pending.length?'Есть правки в очереди. В PDF попадут данные, которые уже сохранены на сервере.':'PDF формируется из сохранённых данных на момент подготовки.'}</p>
@@ -358,6 +358,7 @@ function calendar() {
       return `<button class="card calendar-card" data-card="${release.shoot?.id || 'p'+release.number}">
         <span class="split">${pill('ВЫПУСК №'+number)}<small>${release.percent}%</small></span>
         <strong>${sanitize(label)}</strong>
+        <small>${release.shoot ? (release.shoot.shot ? 'Факт съёмки · ' : 'План съёмки · ')+fmt(release.shoot.date) : 'Дата съёмки не задана'}</small>
         <span class="calendar-dates">${highlights.map(([key,name])=>milestone(release.items.find(item=>item.key===key),name,Boolean(release.shoot))).join('')}</span>
         <small>${sanitize(release.current?.label || 'Все этапы закрыты')}</small>
       </button>`;
