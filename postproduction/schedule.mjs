@@ -110,3 +110,7 @@ export function releaseEditor(episode,shoot,read) {
   const assigned = shoot ? read(`shoot/${shoot.id}/editor`) ?? shoot.editor : undefined;
   return assigned ?? (episode ? read(`release/${episode.number}/editor`) : undefined) ?? '';
 }
+
+export function materialsField(episode, shoot) {
+  return shoot ? `shoot/${shoot.id}/materialsReceived` : `release/${episode.number}/materialsReceived`;
+}

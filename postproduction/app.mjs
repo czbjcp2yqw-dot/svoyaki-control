@@ -1,4 +1,4 @@
-import {calendarFor,defaultEditors,editorKey,finishDelta,forecast,normalizeEditorName,progressFor,releaseEditor,releaseNumber,resolveShoots,statuses,today,validEditorName} from './schedule.mjs?v=20';
+import {calendarFor,defaultEditors,editorKey,finishDelta,forecast,normalizeEditorName,progressFor,releaseEditor,releaseNumber,resolveShoots,statuses,today,validEditorName,materialsField} from './schedule.mjs?v=27';
 
 const main = document.querySelector('#main');
 const workspaceScroll = document.querySelector('#workspace-scroll') || document.scrollingElement;
@@ -47,7 +47,7 @@ const retiredStageField = row => /^stage\/[^/]+\/(?:shoot\/[^/]+|[^/]+\/owner)$/
 const changeList = async () => (await disk('readonly',store => store.getAll(IDBKeyRange.bound('op:','op;'))))
   .filter(row=>!retiredStageField(row));
 function savedOrQueued(field) {
-  return state.pending.findLast(op=>op.field===field && (!op.error || !/\/(create|number)$/.test(field)))?.value ?? state.data.fields[field]?.value;
+  return state.pending.findLast(op=>op.field===field && (!op.error || !/\/(create|number|materialsReceived)$/.test(field)))?.value ?? state.data.fields[field]?.value;
 }
 const read = field => savedOrQueued(field) ?? '';
 const shoots = () => resolveShoots(state.data.episodes,state.data.shoots,savedOrQueued)
@@ -63,6 +63,20 @@ const assignedEditor = (episode,shoot) => releaseEditor(episode,shoot,savedOrQue
 const editorName = key => defaultEditors[key] || savedOrQueued(key) || 'Не назначен';
 const editorLabel = (episode,shoot) => editorName(assignedEditor(episode,shoot));
 const editorField = (episode,shoot) => shoot ? `shoot/${shoot.id}/editor` : `release/${episode.number}/editor`;
+const materialsChange = field => field.endsWith('/materialsReceived');
+function canConfirmMaterials(episode,shoot) {
+  const member=state.data.member;
+  return member.role==='editor' && Boolean(member.editorKey) && assignedEditor(episode,shoot)===member.editorKey;
+}
+function materialsStatus(episode,shoot,interactive=false) {
+  const editor=assignedEditor(episode,shoot);
+  if (!editor) return '';
+  const received=savedOrQueued(materialsField(episode,shoot))===editor;
+  if (interactive && canConfirmMaterials(episode,shoot)) {
+    return `<button type="button" role="checkbox" aria-checked="${received}" data-action="materials-received">${received?'✓':'□'} Все исходники получены</button>`;
+  }
+  return `<span class="muted card-editor">${received?'✓ Исходники получены':'Получение исходников не подтверждено'}</span>`;
+}
 const manager = () => Boolean(state.data?.member.canEdit);
 const pill = value => `<span class="pill">${sanitize(value)}</span>`;
 const title = (overline,heading,desc) => `<div class="eyebrow">${sanitize(overline)}</div><h1>${sanitize(heading)}</h1><p class="muted tagline">${sanitize(desc)}</p>`;
@@ -117,7 +131,7 @@ async function synchronize() {
     state.online = true;
     const waiting = (await changeList()).filter(op => op.member === remote.member.id).sort((a,b)=>a.order-b.order);
     for (const op of waiting) {
-      if (!remote.member.canEdit || op.accessVersion!==remote.member.accessVersion) {
+      if (!materialsChange(op.field) && (!remote.member.canEdit || op.accessVersion!==remote.member.accessVersion)) {
         op.error='Право редактирования изменилось. Эта правка не отправлена.';
         await put('op:'+op.id,op);
         continue;
@@ -157,7 +171,7 @@ async function synchronize() {
   }
 }
 async function change(entries) {
-  if (!manager()) throw Error('Администратор отключил редактирование.');
+  if (!manager() && entries.some(([field])=>!materialsChange(field))) throw Error('Администратор отключил редактирование.');
   for (const [field,value] of entries) {
     const previousValue=savedOrQueued(field);
     if (value===previousValue || (value==='' && previousValue==null && !field.endsWith('/editor'))) continue;
@@ -221,6 +235,7 @@ function card(shoot,episode) {
   return `<button class="card" data-card="${shoot?.id || 'p'+number}">${pill(number ? `СЕЗОН ${episode.season} · №${episodeNumber(number)}` : 'НУЖНО СВЯЗАТЬ С КПП')}
     <h3>${sanitize(shoot?.guest || 'Выпуск №'+episodeNumber(number))}</h3><span class="muted">${shoot ? (shoot.shot?'Снято ':'Съёмка запланирована ')+fmt(shoot.date) : 'Дата съёмки не задана'}</span>
     <span class="muted card-editor">Монтажёр: ${sanitize(editorLabel(episode,shoot))}</span>
+    ${materialsStatus(episode,shoot)}
     ${progress == null ? '' : `<p class="muted">${progress.percent}% · ${progress.closed} из ${progress.total} этапов</p>`}</button>`;
 }
 function overview() {
@@ -361,7 +376,7 @@ function detail() {
   return `<button data-page="episodes">← Выпуски</button><div class="actions">${title(overline,shoot?.guest || 'Выпуск №'+episodeNumber(episode.number),
     shoot ? `${shoot.shot?'Факт':'План'} съёмки ${fmt(shoot.date)}` : 'Дата съёмки не задана')}</div>
     ${episode && manager()?'<div class="actions"><button data-action="renumber">Изменить номер выпуска</button></div>':''}
-    <div class="panel editor-panel"><div class="split"><div><small>Монтажёр выпуска</small><div><strong>${sanitize(editorLabel(episode,shoot))}</strong></div></div>${manager()?'<button data-action="editor">Изменить монтажёра</button>':''}</div></div>
+    <div class="panel editor-panel"><div class="split"><div><small>Монтажёр выпуска</small><div><strong>${sanitize(editorLabel(episode,shoot))}</strong></div>${materialsStatus(episode,shoot,true)}</div>${manager()?'<button data-action="editor">Изменить монтажёра</button>':''}</div></div>
     ${shoot ? `<div class="panel"><div class="split"><div><h3>Материалы и входящие</h3><p class="muted">Монтажный план ${fmt(shoot.plan)} · расшифровка ${fmt(shoot.transcript)}</p>${external(shoot.link,'Открыть папку материалов') || '<small>Ссылка на папку пока не добавлена</small>'}</div>${manager()?'<button data-action="shoot">Изменить</button>':''}</div></div>` : ''}
     ${!shoot && episode ? `<div class="actions">${newButton(episode.number)}</div>` : ''}
     ${!episode ? `<div class="notice">Календарь появится после подтверждения номера выпуска.</div>${manager()?'<button class="primary" data-action="bind">Связать с КПП</button>':''}` :
@@ -391,7 +406,7 @@ function settings() {
       <div class="row"><button data-account-name="${account.id}">Изменить имя</button><button data-account-copy="${account.id}">Скопировать логин</button><button data-account-credentials="${account.id}">Логин и пароль</button><button data-account-reset="${account.id}">Сгенерировать пароль</button></div>
     </div>`).join('')}</div>`:''}
     <div class="panel"><h3>Установить на iPhone</h3><p>Откройте приложение в Safari. Нажмите «Поделиться» и выберите «На экран Домой».</p><p class="muted">Изменения синхронизируются при подключении к интернету.</p><button data-action="sync">Синхронизировать</button></div>
-    ${state.pending.some(op=>op.error)?`<h2>Изменения для сверки</h2>${state.pending.filter(op=>op.error).map(op=>`<div class="notice"><b>${sanitize(fieldLabel(op.field))}</b><p>${sanitize(op.error)}</p><button data-discard="${op.id}">Удалить из очереди</button> ${manager() && op.server?.version!==undefined && op.accessVersion===member.accessVersion && !/\/(number|create)$/.test(op.field)?`<button data-keep="${op.id}">Повторить мою правку</button>`:''}</div>`).join('')}`:''}`;
+    ${state.pending.some(op=>op.error)?`<h2>Изменения для сверки</h2>${state.pending.filter(op=>op.error).map(op=>`<div class="notice"><b>${sanitize(fieldLabel(op.field))}</b><p>${sanitize(op.error)}</p><button data-discard="${op.id}">Удалить из очереди</button> ${manager() && op.server?.version!==undefined && op.accessVersion===member.accessVersion && !/\/(number|create|materialsReceived)$/.test(op.field)?`<button data-keep="${op.id}">Повторить мою правку</button>`:''}</div>`).join('')}`:''}`;
 }
 async function updateAccount(account,action,value) {
   try {return await api('account',{id:account.id,revision:account.revision,requestId:crypto.randomUUID(),action,value});}
@@ -438,6 +453,7 @@ function ownPassword() {
   },false);
 }
 function fieldLabel(field) {
+  if (materialsChange(field)) return 'Получение исходников';
   if (field==='release-order') return 'Нумерация выпусков';
   const [group,id,key,prop] = field.split('/');
   if (group==='editor') return 'Добавлен монтажёр';
@@ -692,6 +708,16 @@ document.addEventListener('click',async event=>{
       case 'close': dialog.close(); break;
       case 'shoot': openShoot(); break;
       case 'editor': openEditor(); break;
+      case 'materials-received': {
+        const {episode,shoot}=selection();
+        if (!canConfirmMaterials(episode,shoot)) break;
+        const field=materialsField(episode,shoot);
+        const editor=state.data.member.editorKey;
+        button.disabled=true;
+        try {await change([[field,savedOrQueued(field)===editor ? '' : editor]]);}
+        finally {button.disabled=false;}
+        break;
+      }
       case 'renumber': renumber(); break;
       case 'bind': bind(); break;
       case 'add-release': addRelease(Number(d.number)); break;
